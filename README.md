@@ -333,6 +333,15 @@ Prices come from Azure's public retail price list API,
 <https://prices.azure.com/api/retail/prices> — no authentication, no API key, no
 subscription required.
 
+Covered products: the Azure OpenAI catalogs (chat, GPT-5 family, embeddings),
+Cohere, and the third-party Foundry catalogs — DeepSeek (`deepseek-v4-flash`,
+`deepseek-r1`, …), xAI Grok (`grok-4.3`, `grok-code-fast-1`, …), Llama,
+Mistral (`mistral-large-3`, `codestral`, …), Moonshot Kimi
+(`kimi-k2.5-thinking`, …) and the Fireworks-served deployments. Fireworks
+models keep a `fw-` prefix (`fw-deepseek-v4-pro`): Azure prices them
+separately from the first-party deployment of the same model, so the two must
+not be collapsed into one id.
+
 Azure only ever changes these prices on the **first of a month**: across 20,390
 meter rows, zero carry a non-month-start effective date. A daily (or even
 six-hourly) refresh is therefore more than sufficient; there is no benefit to

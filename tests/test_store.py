@@ -82,6 +82,38 @@ class TestBundledSnapshot:
         for expected in ("gpt-5-mini", "gpt-5.1", "gpt-5.4", "gpt-5.6-luna"):
             assert expected in models
 
+    def test_bundled_snapshot_covers_the_third_party_catalogs(self):
+        load_bundled_snapshot()
+        models = list_models()
+        for expected in (
+            "deepseek-v4-flash",
+            "fw-deepseek-v4-pro",
+            "grok-4.3",
+            "llama-4-maverick-17b",
+            "mistral-large-3",
+            "kimi-k2.5-thinking",
+        ):
+            assert expected in models
+
+    def test_applying_items_does_not_refilter_by_product(self):
+        """The fetch layer already pulled exactly the products the caller
+        asked for. Re-filtering against DEFAULT_PRODUCTS here silently
+        discarded every row of a custom-product refresh — parsed=0, no error,
+        and every price $0 downstream."""
+        store.load_items(
+            [
+                {
+                    "productName": "Azure Some Future Catalog",
+                    "meterName": "Newmodel Inp DZ Tokens",
+                    "unitOfMeasure": "1M",
+                    "retailPrice": 1.0,
+                    "effectiveStartDate": "2026-01-01T00:00:00Z",
+                }
+            ],
+            "test",
+        )
+        assert "newmodel" in list_models()
+
     def test_table_autoloads_on_first_use(self):
         assert not is_loaded()
         price = calc_price(Usage(input_tokens=1_000_000), "gpt-5.6-luna", DeploymentType.DATA_ZONE)

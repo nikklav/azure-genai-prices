@@ -228,3 +228,88 @@ class TestSkippingAndReporting:
         table, report = parse_catalog(catalog)
         assert table == {}
         assert report.parsed == 0
+
+
+class TestThirdPartyProducts:
+    """The third-party Foundry catalogs name models without their vendor —
+    "V4 Flash" under "Azure Deepseek Models" IS deepseek-v4-flash — and Grok
+    even reuses bare version numbers ("4.3") that the GPT heuristic would
+    claim. The rules are scoped by product, so nothing here can leak into how
+    an Azure OpenAI meter parses."""
+
+    @pytest.mark.parametrize(
+        ("meter", "product", "model"),
+        [
+            ("V4 Flash Inp DZ Tokens", "Azure Deepseek Models", "deepseek-v4-flash"),
+            ("V4 Pro cached DZ Tokens", "Azure Deepseek Models", "deepseek-v4-pro"),
+            ("R1 Inp DZone Tokens", "Azure Deepseek Models", "deepseek-r1"),
+            ("MAI-DS-R1 Inp Dzone Tokens", "Azure Deepseek Models", "mai-ds-r1"),
+            ("FW DeepSeek-V4-Pro Ch Inp DZ Tokens", "Azure Fireworks Models", "fw-deepseek-v4-pro"),
+            ("FW DeepSeekV3.2 Cache Inp DZ Tokens", "Azure Fireworks Models", "fw-deepseek-v3.2"),
+            ("FW MiniMax M2.5 Inp DZ Tokens", "Azure Fireworks Models", "fw-minimax-m2.5"),
+            ("FW GPT OSS 120B Inp DZ Tokens", "Azure Fireworks Models", "fw-oss-120b"),
+            ("4.3 Inp DZ Tokens", "Azure Grok Models", "grok-4.3"),
+            ("Grok-3 Mini Inp Dzone Tokens", "Azure Grok Models", "grok-3-mini"),
+            ("Grok4 Fast Inp DZone Tokens", "Azure Grok Models", "grok-4-fast"),
+            ("Code Fast 1 Inp DZone Tokens", "Azure Grok Models", "grok-code-fast-1"),
+            ("Llama 4 Maverick 17B Inp Dzone Tokens", "Azure Llama Models", "llama-4-maverick-17b"),
+            ("Large 3 Inp Dzone Tokens", "Azure Mistral Models", "mistral-large-3"),
+            ("MM3.5 Inp DZ Tokens", "Azure Mistral Models", "mistral-medium-3.5"),
+            ("K2.5 Thinking Inp DZ Tokens", "Azure Kimi", "kimi-k2.5-thinking"),
+        ],
+    )
+    def test_vendor_scoped_model_ids(self, meter, product, model):
+        key = parse_meter_name(meter, product)
+        assert key is not None, meter
+        assert key.model == model
+
+    def test_bare_version_is_gpt_only_without_a_product_rule(self):
+        """ "4.3" under the Grok product must NOT become gpt-4.3 — that id
+        would collide with a future GPT and mis-price both."""
+        assert parse_meter_name("4.3 Inp DZ Tokens").model == "gpt-4.3"
+        assert parse_meter_name("4.3 Inp DZ Tokens", "Azure Grok Models").model == "grok-4.3"
+
+    def test_grok_l_suffix_is_the_long_context_tier(self):
+        long_key = parse_meter_name("4.3 Cached Inp DZ L Tokens", "Azure Grok Models")
+        short_key = parse_meter_name("4.3 Cached Inp DZ Tokens", "Azure Grok Models")
+        assert long_key.context is ContextTier.LONG
+        assert long_key.kind is PriceKind.CACHE_READ
+        assert long_key.model == "grok-4.3"
+        assert short_key.context is ContextTier.SHORT
+
+    def test_fireworks_cache_spellings_are_cache_read(self):
+        """Fireworks spells cached input two more ways: "Cache Inp" and
+        "Ch Inp"."""
+        ch = parse_meter_name("FW DeepSeek-V4-Pro Ch Inp DZ Tokens", "Azure Fireworks Models")
+        cache = parse_meter_name("FW GLM 5 Cache Inp DZ Tokens", "Azure Fireworks Models")
+        assert ch.kind is PriceKind.CACHE_READ
+        assert cache.kind is PriceKind.CACHE_READ
+
+    def test_kimi_cached_meter_joins_the_thinking_model(self):
+        """ "K2.5 cached DZ" drops the "Thinking" its input/output meters
+        carry; without the alias the cached rate lands on a model nobody
+        looks up."""
+        cached = parse_meter_name("K2.5 cached DZ Tokens", "Azure Kimi")
+        inp = parse_meter_name("K2.5 Thinking Inp DZ Tokens", "Azure Kimi")
+        assert cached.model == inp.model == "kimi-k2.5-thinking"
+        assert cached.kind is PriceKind.CACHE_READ
+
+    def test_first_party_and_fireworks_deepseek_stay_distinct(self):
+        """Azure prices "V4 Pro" (first-party) and "FW DeepSeek-V4-Pro"
+        (Fireworks-served) separately; collapsing them would average two
+        different invoices."""
+        first_party = parse_meter_name("V4 Pro Inp DZ Tokens", "Azure Deepseek Models")
+        fireworks = parse_meter_name("FW DeepSeek-V4-Pro Inp DZ Tokens", "Azure Fireworks Models")
+        assert first_party.model == "deepseek-v4-pro"
+        assert fireworks.model == "fw-deepseek-v4-pro"
+
+    def test_mistral_page_priced_services_are_skipped(self):
+        catalog = [
+            _row("OCR 4 DZ Pages", 3.0, unit="1K", product="Azure Mistral Models"),
+            _row("Doc AI 2512 Dzone Pages", 3.3, unit="1K", product="Azure Mistral Models"),
+            _row("Large 3 Inp Dzone Tokens", 0.9, product="Azure Mistral Models"),
+        ]
+        _table, report = parse_catalog(catalog)
+        assert report.parsed == 1
+        assert report.skipped == 2
+        assert report.failed == []

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from dataclasses import field
 from datetime import UTC
 from datetime import datetime
 from decimal import Decimal
@@ -62,7 +63,10 @@ _CONTEXT_TOKENS: dict[str, ContextTier] = {
 
 _INPUT_TOKENS = {"inp", "inpt", "input", "in"}
 _OUTPUT_TOKENS = {"opt", "outp", "outpt", "out", "output"}
-_CACHED_TOKENS = {"cchd", "cd", "cached", "cach"}
+# "cache" / "ch" are how the Fireworks-served meters spell it ("FW GLM 5 Cache
+# Inp DZ", "FW DeepSeek-V4-Pro Ch Inp DZ"). No other product uses a standalone
+# "ch" token, verified against the full retail list.
+_CACHED_TOKENS = {"cchd", "cd", "cached", "cach", "cache", "ch"}
 _WRITE_TOKENS = {"wr", "write"}
 _SEARCH_TOKENS = {"search"}
 
@@ -94,6 +98,15 @@ DEFAULT_PRODUCTS = (
     "Azure OpenAI GPT5",
     "Azure OpenAI Embedding",
     "Cohere Models",
+    # Third-party Foundry model catalogs. Their meters name models without the
+    # vendor ("V4 Flash", "K2.5 Thinking", "4.3"), which `_PRODUCT_RULES`
+    # compensates for.
+    "Azure Deepseek Models",
+    "Azure Fireworks Models",
+    "Azure Grok Models",
+    "Azure Llama Models",
+    "Azure Mistral Models",
+    "Azure Kimi",
 )
 
 #: Meters that price something other than per-token inference. Skipped without
@@ -128,6 +141,12 @@ _NON_TOKEN_MARKERS = (
     # Video generation is priced per second / per clip, not per token.
     "sora",
     "video",
+    # Mistral's document services bill per page, not per token.
+    "doc ai",
+    "ocr ",
+    # A glued fine-tuning-hosting meter ("Ministral 3bFTregnl") that the
+    # space-delimited " ft " marker cannot see.
+    "ftregnl",
     # Fine-tuning: training is billed per training token and hosting per hour,
     # neither of which is an inference rate.
     "ft-trng",
@@ -149,6 +168,79 @@ _NON_TOKEN_MARKERS = (
 #: consume input. Azure names them e.g. "text embedding 3 large DZ Tokens".
 _INPUT_ONLY_MARKERS = ("embed",)
 
+
+@dataclass(frozen=True)
+class _ProductRules:
+    """How a third-party product's meters name their models.
+
+    Azure OpenAI meters spell the vendor into the name (or the bare-version
+    heuristic in `_normalise_model` recovers it); the third-party catalogs
+    mostly do not — "V4 Flash" under "Azure Deepseek Models" IS
+    deepseek-v4-flash. Rules are looked up by product-name prefix, so the
+    treatment stays scoped: a bare "V3.2" only becomes a DeepSeek model when
+    the Deepseek product says so.
+    """
+
+    #: Prepended (with a hyphen) unless the model already starts with it or
+    #: with one of ``prefix_exempt``.
+    prefix: str = ""
+    prefix_exempt: tuple[str, ...] = ()
+    #: Fixups applied both before and after prefixing, so an alias can match
+    #: the raw leftover tokens ("grok4-fast") or the prefixed name
+    #: ("kimi-k2.5").
+    aliases: dict[str, str] = field(default_factory=dict)
+    #: Tokens that mark the long-context tier only under this product ("L" on
+    #: the Grok meters) — too short to trust globally.
+    long_context_tokens: frozenset[str] = frozenset()
+
+
+_PRODUCT_RULES: dict[str, _ProductRules] = {
+    # "V4 Flash Inp DZ" -> deepseek-v4-flash; MAI-DS-R1 is Microsoft's
+    # post-trained variant and keeps its own name.
+    "Azure Deepseek Models": _ProductRules(
+        prefix="deepseek",
+        prefix_exempt=("mai",),
+    ),
+    # Fireworks-served deployments are distinct SKUs with their own prices —
+    # "FW DeepSeek-V4-Pro" is priced differently from the first-party
+    # "V4 Pro" — so the fw- prefix is kept, mirroring Azure's own naming.
+    # "FW GPT OSS 120B" loses its "gpt" token to _DROP_TOKENS, matching the
+    # established oss-120b id from the "Azure OpenAI OSS Models" product.
+    "Azure Fireworks Models": _ProductRules(),
+    # "4.3 Inp DZ" -> grok-4.3 (NOT the gpt- bare-version heuristic), and the
+    # trailing "L" on its meters marks the long-context tier.
+    "Azure Grok Models": _ProductRules(
+        prefix="grok",
+        aliases={"grok4-fast": "grok-4-fast"},
+        long_context_tokens=frozenset({"l"}),
+    ),
+    "Azure Llama Models": _ProductRules(prefix="llama"),
+    # "MM3.5" is Azure's abbreviation of Mistral Medium 3.5.
+    "Azure Mistral Models": _ProductRules(
+        prefix="mistral",
+        prefix_exempt=("ministral", "mnstrl", "codestral"),
+        aliases={"mm3.5": "mistral-medium-3.5"},
+    ),
+    # The cached meters drop the "Thinking" the input/output meters carry
+    # ("K2.5 cached DZ" vs "K2.5 Thinking Inp DZ"); the aliases join them
+    # back onto one model.
+    "Azure Kimi": _ProductRules(
+        prefix="kimi",
+        aliases={
+            "kimi-k2.5": "kimi-k2.5-thinking",
+            "kimi-k2.6": "kimi-k2.6-thinking",
+        },
+    ),
+}
+
+
+def _rules_for_product(product_name: str) -> _ProductRules | None:
+    for product_prefix, rules in _PRODUCT_RULES.items():
+        if product_name.startswith(product_prefix):
+            return rules
+    return None
+
+
 _SPLIT_RE = re.compile(r"[\s\-_/]+")
 
 #: Azure glues words together in camelCase on some meters ("BatchOutp",
@@ -163,6 +255,10 @@ _PHRASE_FIXUPS = (
     (" data zone", " datazone"),
     ("short co", "shortco"),
     ("long co", "longco"),
+    # Vendor names the camelCase split cuts in half ("DeepSeekV3.2" ->
+    # "deep seek v3.2", "MiniMax M2.5" -> "mini max m2.5").
+    ("deep seek", "deepseek"),
+    ("mini max", "minimax"),
 )
 
 
@@ -195,16 +291,25 @@ def _is_skippable(meter_name: str, product_name: str) -> bool:
     return any(marker in blob for marker in _NON_TOKEN_MARKERS)
 
 
-def _normalise_model(parts: list[str]) -> str:
+def _normalise_model(parts: list[str], rules: _ProductRules | None = None) -> str:
     """Turn leftover tokens into a canonical model id.
 
     Azure writes the same model as "GPT 5 Mini", "gpt-5-mini" and (for newer
     generations) bare "5.4 mini". Everything collapses to the OpenAI-style id.
+    Under a product with `_ProductRules`, the product's own vendor prefix wins
+    and the bare-version-is-GPT heuristic is suppressed — "4.3" under
+    "Azure Grok Models" is grok-4.3, not a GPT.
     """
     name = "-".join(parts).strip("-")
     name = re.sub(r"-+", "-", name)
     if not name:
         return ""
+    if rules is not None:
+        name = rules.aliases.get(name, name)
+        if rules.prefix and not name.startswith((rules.prefix, *rules.prefix_exempt)):
+            name = f"{rules.prefix}-{name}"
+        name = rules.aliases.get(name, name)
+        return name
     # Bare version numbers ("5.4-mini", "5-6-luna") are GPT models.
     if re.match(r"^\d", name):
         name = f"gpt-{name}"
@@ -213,8 +318,14 @@ def _normalise_model(parts: list[str]) -> str:
     return _MODEL_ALIASES.get(name, name)
 
 
-def parse_meter_name(meter_name: str) -> MeterKey | None:
-    """Classify one Azure meter name. Returns None if it prices no known kind."""
+def parse_meter_name(meter_name: str, product_name: str = "") -> MeterKey | None:
+    """Classify one Azure meter name. Returns None if it prices no known kind.
+
+    ``product_name`` scopes the vendor-prefix and token rules of the
+    third-party catalogs (`_PRODUCT_RULES`); without it the meter is read as
+    an Azure OpenAI-style name.
+    """
+    rules = _rules_for_product(product_name) if product_name else None
     tokens = _tokenise(meter_name)
 
     deployment: DeploymentType | None = None
@@ -230,6 +341,8 @@ def parse_meter_name(meter_name: str) -> MeterKey | None:
             mode = _MODE_TOKENS[token]
         elif token in _CONTEXT_TOKENS:
             context = _CONTEXT_TOKENS[token]
+        elif rules is not None and token in rules.long_context_tokens:
+            context = ContextTier.LONG
         elif token in _CACHED_TOKENS:
             saw_cached = True
         elif token in _WRITE_TOKENS:
@@ -250,7 +363,7 @@ def parse_meter_name(meter_name: str) -> MeterKey | None:
     if deployment is None:
         deployment = DeploymentType.REGIONAL
 
-    model = _normalise_model(leftover)
+    model = _normalise_model(leftover, rules)
     if not model:
         return None
 
@@ -340,7 +453,7 @@ def parse_catalog(
             report.skipped += 1
             continue
 
-        key = parse_meter_name(meter_name)
+        key = parse_meter_name(meter_name, product)
         if key is None:
             report.failed.append(meter_name)
             continue

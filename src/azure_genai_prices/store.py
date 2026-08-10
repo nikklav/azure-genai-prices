@@ -43,7 +43,10 @@ _source: str = "none"
 
 def _apply_items(items: list[dict], source: str) -> ParseReport:
     global _table, _report, _source
-    table, report = parse_catalog(items)
+    # No product filter here: the fetch layer already pulled exactly the
+    # products the caller asked for, and re-filtering against DEFAULT_PRODUCTS
+    # silently discarded every row of a custom-product refresh.
+    table, report = parse_catalog(items, products=())
     with _lock:
         _table = table
         _report = report

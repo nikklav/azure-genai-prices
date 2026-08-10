@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-11
+
+### Added
+
+- Third-party Foundry model catalogs: `DEFAULT_PRODUCTS` now includes
+  "Azure Deepseek Models", "Azure Fireworks Models", "Azure Grok Models",
+  "Azure Llama Models", "Azure Mistral Models" and "Azure Kimi". Their meters
+  name models without the vendor ("V4 Flash", "K2.5 Thinking", bare "4.3"),
+  so parsing is now product-aware: `parse_meter_name` takes an optional
+  `product_name` and applies per-product rules — vendor prefixes
+  (`deepseek-v4-flash`, `grok-4.3` instead of the GPT bare-version guess),
+  the Grok "L" long-context suffix, the Fireworks "Cache"/"Ch" cached-input
+  spellings, and aliases that join Kimi's cached meters onto their
+  "Thinking" models. Fireworks-served deployments keep their `fw-` prefix
+  (`fw-deepseek-v4-pro`): Azure prices them separately from the first-party
+  deployments of the same model, and collapsing the two would average two
+  different invoices.
+- Mistral's per-page document services (OCR, Doc AI) are skipped as
+  non-token meters rather than reported as parse failures.
+
+### Fixed
+
+- `refresh_from_azure(products=...)` and `fetch_and_store_prices(products=...)`
+  with non-default products parsed **zero** meters: the store re-filtered the
+  fetched rows against `DEFAULT_PRODUCTS` before parsing, so every
+  custom-product refresh was silently discarded and priced everything at $0.
+  The fetch layer is the only product filter now.
+
 ### Documentation
 
 - Integration examples showing where each provider reports its token counts:
@@ -79,6 +107,7 @@ Initial release.
   snapshot parses 1024 meters with zero failures, asserted by the test suite so
   that a new Azure naming style fails the build instead of going quiet.
 
-[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.1.1
 [0.1.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.1.0
