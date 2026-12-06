@@ -7,12 +7,12 @@ library reads the real meters from Azure's public retail price list.
 
     >>> from azure_genai_prices import Usage, calc_price, DeploymentType
     >>> price = calc_price(
-    ...     Usage(input_tokens=1_000_000),
+    ...     Usage(input_tokens=100_000),
     ...     model="gpt-5.6-luna",
     ...     deployment=DeploymentType.DATA_ZONE,
     ... )
     >>> price.total_cost
-    Decimal('1.10')
+    Decimal('0.02200000')
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from .calc import get_meters
 from .calc import has_long_context_pricing
 from .calc import list_models
 from .calc import list_regions
+from .calc import rate_card
 from .meters import ParseReport
 from .meters import parse_catalog
 from .meters import parse_meter_name
@@ -49,7 +50,7 @@ from .types import PriceKind
 from .types import PriceNotFound
 from .types import Usage
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "DEFAULT_LONG_CONTEXT_THRESHOLD",
@@ -81,6 +82,7 @@ __all__ = [
     "load_prices_from_redis",
     "parse_catalog",
     "parse_meter_name",
+    "rate_card",
     "refresh_from_azure",
     "reset",
     "snapshot_updated_at",

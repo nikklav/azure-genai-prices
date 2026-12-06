@@ -21,9 +21,38 @@ import pytest
 from azure_genai_prices import DeploymentType
 from azure_genai_prices import Usage
 from azure_genai_prices import calc_price
+from azure_genai_prices import load_items
+from azure_genai_prices import reset
 
 MODEL = "gpt-5.6-luna"
 REGION = "swedencentral"
+
+
+def _row(meter, price):
+    return {
+        "productName": "Azure OpenAI GPT5",
+        "meterName": meter,
+        "unitOfMeasure": "1M",
+        "retailPrice": price,
+        "effectiveStartDate": "2026-06-01T00:00:00Z",
+        "regions": [REGION],
+    }
+
+
+@pytest.fixture(autouse=True)
+def _catalog():
+    """Fixed rates, so the arithmetic below survives Azure repricing."""
+    load_items(
+        [
+            _row("5.6 luna ShortCo Inp Std DZ 1M Tokens", 1.1),
+            _row("5.6 luna ShortCo Cd Inp Std DZ 1M Tokens", 0.11),
+            _row("5.6 luna ShortCo Opt Std DZ 1M Tokens", 6.6),
+        ],
+        "test",
+    )
+    yield
+    reset()
+
 
 INPUT_TOKENS = 100_000
 OUTPUT_TOKENS = 2_000

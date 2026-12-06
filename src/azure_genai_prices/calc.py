@@ -20,8 +20,22 @@ from .types import Usage
 logger = logging.getLogger(__name__)
 
 
+#: Names a deployment commonly goes by that differ from the id the price list
+#: uses: the deployment-name spellings of the Foundry catalog ("-4-0" for
+#: version 4, "v4.0"), and the bare name of a vendor-prefixed model.
+_MODEL_ID_ALIASES: dict[str, str] = {
+    "mistral-ocr-4-0": "mistral-ocr-4",
+    "mistral-ocr-2503": "mistral-ocr",
+    "cohere-rerank-v4.0-pro": "cohere-rerank-v4-pro",
+    "cohere-rerank-v4.0-fast": "cohere-rerank-v4-fast",
+    "decision-1.1": "microsoft-decision-1.1",
+    "decision-1": "microsoft-decision-1",
+}
+
+
 def _canonical(model: str) -> str:
-    return model.strip().lower()
+    name = model.strip().lower()
+    return _MODEL_ID_ALIASES.get(name, name)
 
 
 def list_models() -> list[str]:
@@ -68,6 +82,53 @@ def has_long_context_pricing(
         mode.value,
         ContextTier.LONG.value,
     ) in get_table()
+
+
+#: Kinds priced per single token; every other kind is priced per unit.
+TOKEN_KINDS = frozenset(
+    {
+        PriceKind.INPUT,
+        PriceKind.CACHE_READ,
+        PriceKind.CACHE_WRITE,
+        PriceKind.CACHE_WRITE_EXTENDED,
+        PriceKind.OUTPUT,
+        PriceKind.IMAGE_INPUT,
+        PriceKind.IMAGE_CACHE_READ,
+        PriceKind.IMAGE_OUTPUT,
+    }
+)
+
+
+def rate_card(
+    model: str,
+    deployment: DeploymentType | str = DeploymentType.GLOBAL,
+    mode: BillingMode | str = BillingMode.STANDARD,
+    region: str | None = None,
+) -> list[tuple[Meter, Decimal]]:
+    """Every rate ``model`` is billed at on one deployment and mode.
+
+    Returns ``(meter, price)`` pairs ordered by context tier and kind; the
+    price is per token for `TOKEN_KINDS` and per unit otherwise. Raises
+    `ModelNotFound` for an unknown model and `PriceNotFound` when Azure
+    publishes nothing for the deployment and mode.
+    """
+    deployment = DeploymentType(deployment)
+    mode = BillingMode(mode)
+    meters = get_meters(model)
+    if not meters:
+        raise ModelNotFound(f"No Azure meters for model {model!r}")
+    order = {kind: i for i, kind in enumerate(PriceKind)}
+    chosen = sorted(
+        (m for m in meters if m.key.deployment is deployment and m.key.mode is mode),
+        key=lambda m: (m.key.context is ContextTier.LONG, order[m.key.kind]),
+    )
+    if not chosen:
+        offered = sorted({f"{m.key.deployment.value}/{m.key.mode.value}" for m in meters})
+        raise PriceNotFound(
+            f"No {deployment.value} / {mode.value} meters for {model!r}. "
+            f"Offered: {', '.join(offered)}"
+        )
+    return [(meter, meter.price_for(region)) for meter in chosen]
 
 
 def list_regions(model: str) -> list[str]:
@@ -125,7 +186,7 @@ def calc_price(
     def rate(kind: PriceKind) -> Meter | None:
         return _lookup(model_id, kind, deployment, mode, tier)
 
-    def charge(meter: Meter, units: int | float) -> Decimal:
+    def charge(meter: Meter, units: int | float | Decimal) -> Decimal:
         cost = Decimal(str(units)) * meter.price_for(region)
         price.meters_used.append(meter.meter_name)
         return cost
@@ -167,9 +228,74 @@ def calc_price(
     if usage.output_tokens:
         price.output_cost += charge(require(PriceKind.OUTPUT, "output"), usage.output_tokens)
 
+    if usage.cache_write_extended_tokens:
+        # A model without a separate 12-hour meter bills these writes as
+        # ordinary ones (or, with no write meter at all, inside input).
+        extended = rate(PriceKind.CACHE_WRITE_EXTENDED) or rate(PriceKind.CACHE_WRITE)
+        if extended is not None:
+            price.input_cost += charge(extended, usage.cache_write_extended_tokens)
+        elif rate(PriceKind.INPUT) is None:
+            raise PriceNotFound(
+                f"No {deployment.value} / {mode.value} meters at all for {model!r}"
+                + (f" in region {region!r}" if region else "")
+            )
+
     if usage.search_units:
         price.input_cost += charge(
             require(PriceKind.SEARCH_UNIT, "search-unit"), usage.search_units
+        )
+
+    image_cached = usage.image_cache_read_tokens
+    image_uncached = usage.image_input_tokens - image_cached
+    if image_uncached:
+        price.input_cost += charge(require(PriceKind.IMAGE_INPUT, "image-input"), image_uncached)
+    if image_cached:
+        meter = rate(PriceKind.IMAGE_CACHE_READ) or require(
+            PriceKind.IMAGE_INPUT, "cached image-input"
+        )
+        price.input_cost += charge(meter, image_cached)
+
+    if usage.image_output_tokens:
+        # MAI-Image-2 names its image output plain "Output".
+        meter = rate(PriceKind.IMAGE_OUTPUT) or require(PriceKind.OUTPUT, "image-output")
+        price.output_cost += charge(meter, usage.image_output_tokens)
+
+    first_megapixel = rate(PriceKind.FIRST_MEGAPIXEL)
+    if usage.images:
+        meter = rate(PriceKind.IMAGE) or first_megapixel
+        if meter is None:
+            raise PriceNotFound(
+                f"No {deployment.value} / {mode.value} per-image meter for {model!r}"
+                + (f" in region {region!r}" if region else "")
+                + ". Price it from its image tokens or megapixels instead."
+            )
+        price.output_cost += charge(meter, usage.images)
+
+    if usage.output_megapixels:
+        # FLUX.2 [pro] bills the first megapixel of each image on its own
+        # meter (charged per image above) and every further megapixel here.
+        megapixels = Decimal(str(usage.output_megapixels))
+        if first_megapixel is not None:
+            if not usage.images:
+                raise ValueError(
+                    f"{model!r} bills the first megapixel of each image separately; "
+                    "pass images= with output_megapixels="
+                )
+            megapixels = max(megapixels - usage.images, Decimal(0))
+        if megapixels:
+            price.output_cost += charge(require(PriceKind.MEGAPIXEL, "megapixel"), megapixels)
+
+    if usage.input_megapixels:
+        price.input_cost += charge(
+            require(PriceKind.INPUT_MEGAPIXEL, "input-megapixel"), usage.input_megapixels
+        )
+
+    if usage.pages:
+        price.input_cost += charge(require(PriceKind.PAGE, "page"), usage.pages)
+
+    if usage.annotated_pages:
+        price.input_cost += charge(
+            require(PriceKind.ANNOTATED_PAGE, "annotated-page"), usage.annotated_pages
         )
 
     return price

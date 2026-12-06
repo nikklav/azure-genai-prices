@@ -29,6 +29,7 @@ class BillingMode(enum.StrEnum):
     STANDARD = "standard"
     BATCH = "batch"  # ~50% of standard
     PRIORITY = "priority"  # "PP" in Azure meter names; ~2x standard
+    FLEX = "flex"  # "Flex" / "Fl" in Azure meter names; ~50% of standard, Global only
 
 
 class ContextTier(enum.StrEnum):
@@ -44,13 +45,37 @@ class ContextTier(enum.StrEnum):
 
 
 class PriceKind(enum.StrEnum):
-    """Which component of a request a meter prices."""
+    """Which component of a request a meter prices.
+
+    Token kinds are priced per token. The image, megapixel and page kinds are
+    priced per unit: one image, one megapixel, one page.
+    """
 
     INPUT = "input"
     CACHE_READ = "cache_read"
     CACHE_WRITE = "cache_write"
+    #: Cache writes kept for Azure's extended (12-hour) retention, metered
+    #: separately from the default in-memory write ("Cd Wr 12hr", "CdWr12h").
+    CACHE_WRITE_EXTENDED = "cache_write_extended"
     OUTPUT = "output"
     SEARCH_UNIT = "search_unit"  # rerank models bill per 1000 search units
+    #: Image-modality tokens of a token-billed image model (gpt-image,
+    #: MAI-Image). Text-modality tokens use INPUT / CACHE_READ / OUTPUT.
+    IMAGE_INPUT = "image_input"
+    IMAGE_CACHE_READ = "image_cache_read"
+    IMAGE_OUTPUT = "image_output"
+    #: One generated image (FLUX 1.1 Pro, FLUX.1 Kontext).
+    IMAGE = "image"
+    #: FLUX.2 bills output per megapixel: the first megapixel of each image
+    #: at one rate, every further megapixel at another, and reference
+    #: (input) images per megapixel.
+    FIRST_MEGAPIXEL = "first_megapixel"
+    MEGAPIXEL = "megapixel"
+    INPUT_MEGAPIXEL = "input_megapixel"
+    #: One document page (Mistral OCR / Document AI, Cohere Parser).
+    PAGE = "page"
+    #: One page processed with annotations, billed instead of PAGE.
+    ANNOTATED_PAGE = "annotated_page"
 
 
 #: Prompt size at which Azure switches a request to its long-context meters.
@@ -67,6 +92,12 @@ class ModelNotFound(AzurePricesError):
 
 class PriceNotFound(AzurePricesError):
     """The model exists but not on the requested deployment/mode/context."""
+
+
+#: Sovereign clouds (Azure Government, Azure China) are priced on their own
+#: and billed to their own accounts. A region-less price never resolves to
+#: theirs; ask for one of their regions explicitly.
+SOVEREIGN_REGION_PREFIXES = ("usgov", "usdod", "china")
 
 
 class AmbiguousRegionPrice(AzurePricesError):
@@ -125,18 +156,27 @@ class Meter:
     def regions(self) -> list[str]:
         return sorted(r for r in self.region_prices if r)
 
+    def _public_prices(self) -> set[Decimal]:
+        """Prices outside the sovereign clouds, or all of them if that is all."""
+        public = {
+            price
+            for region, price in self.region_prices.items()
+            if not region.startswith(SOVEREIGN_REGION_PREFIXES)
+        }
+        return public or set(self.region_prices.values())
+
     @property
     def is_region_dependent(self) -> bool:
-        return len(set(self.region_prices.values())) > 1
+        return len(self._public_prices()) > 1
 
     @property
     def unit_price(self) -> Decimal:
-        """The single price, when every region agrees.
+        """The single price, when every public-cloud region agrees.
 
         Raises when they do not, rather than returning one of them: picking
         silently is how a bill and a cost report drift apart unnoticed.
         """
-        prices = set(self.region_prices.values())
+        prices = self._public_prices()
         if not prices:
             raise PriceNotFound(f"Meter {self.meter_name!r} carries no price")
         if len(prices) > 1:
@@ -184,18 +224,37 @@ class Meter:
 
 @dataclass
 class Usage:
-    """Token counts from a provider response.
+    """Billable quantities from a provider response.
 
     ``cache_read_tokens`` are counted as part of ``input_tokens`` (that is how
     both OpenAI and Azure report them), so they are subtracted out rather than
-    charged twice.
+    charged twice. ``image_cache_read_tokens`` relate to
+    ``image_input_tokens`` the same way.
+
+    Image models report text and image tokens separately (the OpenAI images
+    API's ``input_tokens_details.text_tokens`` / ``image_tokens``): pass the
+    text tokens as ``input_tokens`` and the image tokens as
+    ``image_input_tokens``, never their sum in both.
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    #: Cache writes made with extended (12-hour) prompt-cache retention.
+    cache_write_extended_tokens: int = 0
     search_units: float = 0
+    image_input_tokens: int = 0
+    image_cache_read_tokens: int = 0
+    image_output_tokens: int = 0
+    #: Generated images, for models billed per image or per first megapixel.
+    images: int = 0
+    #: Total megapixels across all generated images (FLUX.2).
+    output_megapixels: float = 0
+    #: Total megapixels across all reference/input images (FLUX.2).
+    input_megapixels: float = 0
+    pages: int = 0
+    annotated_pages: int = 0
 
     def __post_init__(self) -> None:
         # A negative count is always a bug upstream; passing it through would
@@ -206,7 +265,16 @@ class Usage:
             "output_tokens",
             "cache_read_tokens",
             "cache_write_tokens",
+            "cache_write_extended_tokens",
             "search_units",
+            "image_input_tokens",
+            "image_cache_read_tokens",
+            "image_output_tokens",
+            "images",
+            "output_megapixels",
+            "input_megapixels",
+            "pages",
+            "annotated_pages",
         ):
             if getattr(self, field_name) < 0:
                 raise ValueError(f"{field_name} cannot be negative")
@@ -216,6 +284,8 @@ class Usage:
             # rather than as a subset would otherwise produce negative
             # uncached volume and a negative bill.
             self.cache_read_tokens = self.input_tokens
+        if self.image_cache_read_tokens > self.image_input_tokens:
+            self.image_cache_read_tokens = self.image_input_tokens
 
 
 @dataclass

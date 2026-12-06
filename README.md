@@ -78,8 +78,8 @@ way: it subtracts them out and bills only the remainder at the full rate.
 So pass the provider's numbers through unchanged. Subtracting the cached
 tokens from `input_tokens` yourself makes the uncached ones **disappear from
 the bill entirely** — `Usage` clamps `cache_read_tokens` to `input_tokens`, so
-a 100k-token call with an 80k cache hit costs $0.0154 instead of $0.0440, a
-65% understatement that looks perfectly plausible in a report.
+a 100k-token call to gpt-5.6-luna with an 80k cache hit costs $0.0031 instead
+of $0.0088, a 65% understatement that looks perfectly plausible in a report.
 
 **Reasoning tokens need no special handling.** They are already counted inside
 `output_tokens`, and Azure bills them at the output rate.
@@ -230,19 +230,18 @@ the rest. They publish OpenAI's Global list price for a model. Azure prices the 
 model differently depending on where it is deployed, and the Data Zone premium
 varies per meter:
 
-| Model | Meter | Global | Data Zone (EU/US) | Data Zone (APAC) |
-|---|---|---|---|---|
-| gpt-5.6-luna | input | $1.00 / M | $1.10 / M | not offered |
-| gpt-5.4-mini | input | $0.75 / M | $0.825 / M | $0.90 / M |
-| gpt-5.1 | input | $1.25 / M | $1.375 / M | $1.50 / M |
+| Model | Meter | Global | Data Zone (US) | Data Zone (EU) | Data Zone (APAC) |
+|---|---|---|---|---|---|
+| gpt-6-luna | input | $0.10 / M | $0.11 / M | $0.12 / M | not offered |
+| gpt-5.6-luna | input | $0.20 / M | $0.22 / M | $0.22 / M | not offered |
+| gpt-5.4-mini | input | $0.75 / M | $0.825 / M | $0.825 / M | $0.90 / M |
 
 The point that table should make: **"the Data Zone price" is not one
-number.** Azure runs several data zones and does not price them alike. Within a
-zone the premium over Global is uniform — the EU and US zones sit at exactly
-+10% on every meter, APAC at +20% — but the zones differ from each other by 9%
-on the same meter on the same date, and the retail feed distinguishes them only
-by region. Read a rate without pinning the region and you get whichever row the
-API returned first.
+number.** Azure runs several data zones and does not price them alike. Through
+the gpt-5 generation the EU and US zones sat at +10% over Global and APAC at
++20%; from gpt-6 on, the EU zone is at +20% too, so even EU and US differ. The
+retail feed distinguishes the zones only by region. Read a rate without
+pinning the region and you get whichever row the API returned first.
 
 ## Regions
 
@@ -262,6 +261,11 @@ calc_price(
 )  # $0.825 / M
 ```
 
+Azure Government regions (`usgovvirginia`, `usgovarizona`) carry their own,
+higher rates. They never make a public-cloud price ambiguous: a call without a
+region resolves against the public regions only, and a Government deployment
+passes its region explicitly.
+
 Pass `region` as the ARM region id of the deployment (`northeurope`,
 `swedencentral`, `japaneast`, …). It **disambiguates rather than restricts**: for
 the ~85% of meters priced identically everywhere, an unrecognised region still
@@ -279,6 +283,10 @@ flags the ones where it matters.
 | `DATA_ZONE` | Data Zone Standard — EU/US zones at +10% over Global, APAC at +20%, and **not priced alike between zones** (see [Regions](#regions)) |
 | `REGIONAL` | Regional (single-region) Standard |
 
+`BillingMode` selects the processing tier on top of that: `STANDARD` (default),
+`BATCH`, `PRIORITY`, and `FLEX` (Azure's "Flex" meters, about half of Standard;
+Global only).
+
 Pick the one that matches the deployment your requests actually go to. Using the
 wrong tier is the single most common source of cost drift.
 
@@ -290,6 +298,46 @@ meters — both input and output — rather than splitting per token at the boun
 `calc_price` detects the tier from the usage you pass and selects the correct
 meters; `price.meters_used` shows which ones were applied, and `ContextTier` is
 exposed if you need to reason about the boundary yourself.
+
+## Extended prompt-cache retention
+
+From gpt-5.6 on, Azure meters cache writes made with the extended (12-hour)
+retention on their own "12hr" meters, at about twice the default write rate.
+Pass those writes as `cache_write_extended_tokens`; a model without a separate
+12-hour meter bills them as ordinary writes.
+
+## Images, pages and megapixels
+
+Not every model is billed per text token. `Usage` carries the other units, and
+`calc_price` picks the matching meters:
+
+| Model family | Billed on | `Usage` fields |
+|---|---|---|
+| gpt-image-1.5, gpt-image-2, MAI-Image-2.x | text and image tokens, priced apart | `input_tokens` (text), `cache_read_tokens`, `output_tokens` (text), `image_input_tokens`, `image_cache_read_tokens`, `image_output_tokens` |
+| FLUX.2 [pro] | first megapixel of each image, each further megapixel, reference-image megapixels | `images`, `output_megapixels`, `input_megapixels` |
+| FLUX.2 [flex] | output and reference megapixels | `output_megapixels`, `input_megapixels` |
+| FLUX 1.1 [pro], FLUX.1 Kontext [pro] | one image | `images` |
+| Mistral OCR, Mistral Document AI, Cohere Parser | one page (annotated pages on their own meter) | `pages`, `annotated_pages` |
+| Cohere Rerank v4 | 1000 search units | `search_units` |
+
+Azure publishes no per-image meter for gpt-image or MAI-Image: their cost
+depends on the image's size and quality only through the number of image
+tokens it takes, which the response reports. Pass the image API's
+`input_tokens_details.text_tokens` as `input_tokens` and its `image_tokens` as
+`image_input_tokens`, never their sum in both.
+
+```python
+calc_price(
+    Usage(images=1, output_megapixels=1.05),
+    model="flux.2-pro",
+    deployment=DeploymentType.DATA_ZONE,
+    region="swedencentral",
+)
+calc_price(Usage(pages=12), model="mistral-ocr-4-0", deployment="data_zone")
+```
+
+`rate_card(model, deployment, mode, region)` lists every rate a model is billed
+at, per token for the token kinds and per unit for the rest.
 
 ## Redis sync
 
@@ -320,8 +368,16 @@ azure-genai-prices refresh [--output PATH]
 azure-genai-prices price gpt-5.6-luna --input-tokens 100000 --output-tokens 2000 --deployment data-zone
 azure-genai-prices models [--filter TEXT] [-v]
 azure-genai-prices price gpt-5.4-mini --input-tokens 1000000 --deployment data-zone --region northeurope
+azure-genai-prices price gpt-6-luna --deployment data-zone --region swedencentral   # rate card
+azure-genai-prices price flux.2-pro --images 1 --megapixels 2 --deployment data-zone
 azure-genai-prices coverage
 ```
+
+`price` with no usage flags prints the model's rate card for the deployment,
+mode and region. The usage flags cover tokens (`--input-tokens`,
+`--cached-tokens`, `--cache-write-tokens`, `--output-tokens`,
+`--image-input-tokens`, `--image-output-tokens`) and units (`--images`,
+`--megapixels`, `--input-megapixels`, `--pages`, `--search-units`).
 
 `coverage` reports how many Azure meters parsed cleanly, how many were skipped as
 out of scope, and how many failed to parse — useful when Azure introduces a new
@@ -333,8 +389,10 @@ Prices come from Azure's public retail price list API,
 <https://prices.azure.com/api/retail/prices> — no authentication, no API key, no
 subscription required.
 
-Covered products: the Azure OpenAI catalogs (chat, GPT-5 family, embeddings),
-Cohere, and the third-party Foundry catalogs — DeepSeek (`deepseek-v4-flash`,
+Covered products: the Azure OpenAI catalogs (chat, GPT-5 and GPT-6 families,
+embeddings, gpt-image), Cohere (rerank, embed, parser), Microsoft Decision,
+MAI (MAI-Image, MAI code and cyber models), Black Forest Labs FLUX, and the
+third-party Foundry catalogs — DeepSeek (`deepseek-v4-flash`,
 `deepseek-r1`, …), xAI Grok (`grok-4.3`, `grok-code-fast-1`, …), Llama,
 Mistral (`mistral-large-3`, `codestral`, …), Moonshot Kimi
 (`kimi-k2.5-thinking`, …) and the Fireworks-served deployments. Fireworks
@@ -356,9 +414,10 @@ polling more aggressively.
   Azure may follow later, or not at all, or at a different number. Do not treat this
   library's output as a proxy for OpenAI-direct pricing.
 - **Meter coverage is limited to generative AI meters** that the parser recognises.
-  Run `azure-genai-prices coverage` to see what was skipped. Fine-tuning, Sora
-  video, realtime audio and the retired flat-rate completion models are out of
-  scope by design — none of them is a per-token inference rate.
+  Run `azure-genai-prices coverage` to see what was skipped. Fine-tuning
+  (training, hosting, sampling), Sora and other video, realtime audio, hourly
+  transcription, web grounding, provisioned throughput and the retired
+  flat-rate completion models are out of scope by design.
 - Currency is USD as published by the retail API.
 
 ## Releasing

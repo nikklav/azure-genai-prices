@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- GPT-6 meters ("Azure OpenAI GPT6"): the abbreviated context tiers
+  `LoCo` / `ShCo`, glued versions (`6luna`, `61sol`, `61 terra`, and on gpt-5
+  `54 mini`, `56luna`) and the `Rg` regional marker now parse onto the right
+  model instead of inventing ids such as `gpt-6luna-sh-co-12hr`.
+- `BillingMode.FLEX` for Azure's Flex meters (`Flex` / `Fl`), which were read
+  as Standard meters of a separate `…-flex` model.
+- `PriceKind.CACHE_WRITE_EXTENDED` and `Usage.cache_write_extended_tokens` for
+  the 12-hour prompt-cache write meters (`Cd Wr 12hr`, `CdWr12h`).
+- Image models. Token-billed ones (gpt-image-1.5, gpt-image-2, MAI-Image-2.x)
+  price text and image tokens apart (`PriceKind.IMAGE_INPUT`,
+  `IMAGE_CACHE_READ`, `IMAGE_OUTPUT`; `Usage.image_input_tokens`, …). FLUX
+  bills per image (`PriceKind.IMAGE`, `Usage.images`) or per megapixel
+  (`FIRST_MEGAPIXEL`, `MEGAPIXEL`, `INPUT_MEGAPIXEL`; `Usage.output_megapixels`,
+  `Usage.input_megapixels`).
+- Per-page document models: Mistral OCR and Document AI and Cohere Parser
+  (`PriceKind.PAGE`, `ANNOTATED_PAGE`; `Usage.pages`, `Usage.annotated_pages`).
+- Products "Microsoft Decision Models" (one flat rate for every token, entered
+  as both input and output), "MAI Models" and "Azure BFL Flux Models".
+- Token-billed Cohere Rerank v5.
+- Deployment-name aliases: `mistral-ocr-4-0`, `cohere-rerank-v4.0-pro`,
+  `cohere-rerank-v4.0-fast`, `decision-1.1` resolve to their price-list ids.
+- `rate_card()`, and `azure-genai-prices price MODEL` without usage flags
+  prints it. New CLI flags for cache writes, image tokens, images,
+  megapixels, pages and search units.
+
+### Changed
+
+- A price asked for without a region ignores Azure Government regions, whose
+  rates differ from the public cloud on most data-zone meters; pass their
+  region to price them.
+- Fine-tuning (SFT, RFT, prefill, sample, train, hosting), hourly `… Unit`
+  meters, MAI transcription and web grounding are skipped instead of reported
+  as parse failures.
+- Bundled snapshot refreshed.
+
 ## [0.2.0] - 2026-08-11
 
 ### Added
@@ -107,7 +146,8 @@ Initial release.
   snapshot parses 1024 meters with zero failures, asserted by the test suite so
   that a new Azure naming style fails the build instead of going quiet.
 
-[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.3.0
 [0.2.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.1.1
 [0.1.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.1.0

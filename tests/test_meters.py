@@ -303,13 +303,19 @@ class TestThirdPartyProducts:
         assert first_party.model == "deepseek-v4-pro"
         assert fireworks.model == "fw-deepseek-v4-pro"
 
-    def test_mistral_page_priced_services_are_skipped(self):
+    def test_mistral_page_priced_services_are_priced_per_page(self):
         catalog = [
-            _row("OCR 4 DZ Pages", 3.0, unit="1K", product="Azure Mistral Models"),
+            _row("OCR 4 DZ Pages", 4.4, unit="1K", product="Azure Mistral Models"),
+            _row("OCR 4 annot DZ Pages", 5.5, unit="1K", product="Azure Mistral Models"),
             _row("Doc AI 2512 Dzone Pages", 3.3, unit="1K", product="Azure Mistral Models"),
             _row("Large 3 Inp Dzone Tokens", 0.9, product="Azure Mistral Models"),
         ]
-        _table, report = parse_catalog(catalog)
-        assert report.parsed == 1
-        assert report.skipped == 2
+        table, report = parse_catalog(catalog)
+        assert report.parsed == 4
         assert report.failed == []
+        ocr = table[("mistral-ocr-4", "page", "data_zone", "standard", "short")]
+        assert ocr.unit_price == Decimal("0.0044")
+        annotated = table[("mistral-ocr-4", "annotated_page", "data_zone", "standard", "short")]
+        assert annotated.unit_price == Decimal("0.0055")
+        doc_ai = table[("mistral-document-ai-2512", "page", "data_zone", "standard", "short")]
+        assert doc_ai.unit_price == Decimal("0.0033")

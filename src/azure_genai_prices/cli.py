@@ -8,9 +8,11 @@ import sys
 from datetime import datetime
 
 from . import __version__
+from .calc import TOKEN_KINDS
 from .calc import calc_price
 from .calc import get_meters
 from .calc import list_models
+from .calc import rate_card
 from .fetch import fetch_price_items
 from .store import get_report
 from .store import get_source
@@ -18,6 +20,7 @@ from .store import load_items
 from .types import AzurePricesError
 from .types import BillingMode
 from .types import DeploymentType
+from .types import PriceKind
 from .types import Usage
 
 
@@ -49,17 +52,56 @@ def _cmd_price(args: argparse.Namespace) -> int:
         return 1
 
 
+_UNIT_LABELS = {
+    PriceKind.SEARCH_UNIT: "search unit",
+    PriceKind.IMAGE: "image",
+    PriceKind.FIRST_MEGAPIXEL: "first megapixel",
+    PriceKind.MEGAPIXEL: "megapixel",
+    PriceKind.INPUT_MEGAPIXEL: "input megapixel",
+    PriceKind.PAGE: "page",
+    PriceKind.ANNOTATED_PAGE: "annotated page",
+}
+
+
+def _print_rate_card(model: str, deployment: DeploymentType, mode: BillingMode, region) -> int:
+    rows = rate_card(model, deployment, mode, region)
+    print(f"model      {rows[0][0].key.model}")
+    print(f"deployment {deployment.value}  mode {mode.value}")
+    if region:
+        print(f"region     {region}")
+    for meter, price in rows:
+        kind = meter.key.kind
+        if kind in TOKEN_KINDS:
+            amount = f"${price * 1_000_000:.4f} / 1M tokens"
+        else:
+            amount = f"${price:.6f} / {_UNIT_LABELS.get(kind, 'unit')}"
+        label = f"{kind.value} ({meter.key.context.value})"
+        print(f"  {label:32} {amount:28} {meter.meter_name}")
+    return 0
+
+
 def _print_price(args: argparse.Namespace) -> int:
+    deployment = DeploymentType(args.deployment.replace("-", "_"))
+    mode = BillingMode(args.mode)
+    usage = Usage(
+        input_tokens=args.input_tokens,
+        output_tokens=args.output_tokens,
+        cache_read_tokens=args.cached_tokens,
+        cache_write_tokens=args.cache_write_tokens,
+        image_input_tokens=args.image_input_tokens,
+        image_output_tokens=args.image_output_tokens,
+        images=args.images,
+        output_megapixels=args.megapixels,
+        input_megapixels=args.input_megapixels,
+        pages=args.pages,
+        search_units=args.search_units,
+    )
+    if usage == Usage():
+        # Nothing to price: show what the model is billed at instead.
+        return _print_rate_card(args.model, deployment, mode, args.region)
+
     price = calc_price(
-        Usage(
-            input_tokens=args.input_tokens,
-            output_tokens=args.output_tokens,
-            cache_read_tokens=args.cached_tokens,
-        ),
-        model=args.model,
-        deployment=DeploymentType(args.deployment.replace("-", "_")),
-        mode=BillingMode(args.mode),
-        region=args.region,
+        usage, model=args.model, deployment=deployment, mode=mode, region=args.region
     )
     print(f"model      {price.model}")
     tiers = f"{price.deployment.value}  mode {price.mode.value}"
@@ -117,11 +159,21 @@ def main(argv: list[str] | None = None) -> int:
     p_refresh.add_argument("--output", help="write the snapshot JSON here")
     p_refresh.set_defaults(func=_cmd_refresh)
 
-    p_price = sub.add_parser("price", help="price a request")
+    p_price = sub.add_parser(
+        "price", help="price a request, or show a model's rates when no usage is given"
+    )
     p_price.add_argument("model")
     p_price.add_argument("--input-tokens", type=int, default=0)
     p_price.add_argument("--output-tokens", type=int, default=0)
     p_price.add_argument("--cached-tokens", type=int, default=0)
+    p_price.add_argument("--cache-write-tokens", type=int, default=0)
+    p_price.add_argument("--image-input-tokens", type=int, default=0)
+    p_price.add_argument("--image-output-tokens", type=int, default=0)
+    p_price.add_argument("--images", type=int, default=0, help="generated images")
+    p_price.add_argument("--megapixels", type=float, default=0, help="output megapixels")
+    p_price.add_argument("--input-megapixels", type=float, default=0)
+    p_price.add_argument("--pages", type=int, default=0)
+    p_price.add_argument("--search-units", type=float, default=0)
     p_price.add_argument(
         "--deployment",
         default="global",
