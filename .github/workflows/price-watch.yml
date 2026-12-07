@@ -1,0 +1,49 @@
+name: Price watch
+
+# Azure reprices on the first of a month and occasionally renames meters or
+# adds products. This pulls the live price list a day later and fails if any
+# meter can no longer be classified, so a naming change is noticed before a
+# user prices it at $0. A failure means: follow .agents/skills/support-new-meters.
+on:
+  schedule:
+    - cron: "0 6 2 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+
+      - run: uv sync --locked
+
+      - name: Pull the live price list
+        run: uv run azure-genai-prices refresh --strict --output live.json
+
+      - name: Compare with the bundled snapshot
+        run: |
+          uv run python - <<'PY'
+          import json
+          old = json.load(open("src/azure_genai_prices/data/snapshot.json"))
+          new = json.load(open("live.json"))
+          key = lambda r: (r["productName"], r["meterName"], r["effectiveStartDate"], r["retailPrice"])
+          changed = set(map(key, new["items"])) - set(map(key, old["items"]))
+          print(f"bundled snapshot: {old['fetched_at']}, {len(old['items'])} rows")
+          print(f"live:             {len(new['items'])} rows, {len(changed)} new or changed")
+          if changed:
+              print("::notice::The bundled snapshot is out of date; see .agents/skills/refresh-snapshot")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: live-prices
+          path: live.json
+          retention-days: 30

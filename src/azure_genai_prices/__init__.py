@@ -17,6 +17,9 @@ library reads the real meters from Azure's public retail price list.
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _dist_version
+
 from .calc import calc_price
 from .calc import get_meters
 from .calc import has_long_context_pricing
@@ -50,7 +53,13 @@ from .types import PriceKind
 from .types import PriceNotFound
 from .types import Usage
 
-__version__ = "0.3.0"
+#: Read from the installed distribution, so `pyproject.toml` is the only place
+#: the version is written. Imported from a source tree that was never
+#: installed, there is no distribution to read.
+try:
+    __version__ = _dist_version("azure-genai-prices")
+except PackageNotFoundError:  # pragma: no cover - only outside an install
+    __version__ = "0+unknown"
 
 __all__ = [
     "DEFAULT_LONG_CONTEXT_THRESHOLD",

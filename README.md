@@ -364,7 +364,7 @@ Redis is an optional extra. If you call none of these, the bundled snapshot is u
 ## CLI
 
 ```bash
-azure-genai-prices refresh [--output PATH]
+azure-genai-prices refresh [--output PATH] [--strict]
 azure-genai-prices price gpt-5.6-luna --input-tokens 100000 --output-tokens 2000 --deployment data-zone
 azure-genai-prices models [--filter TEXT] [-v]
 azure-genai-prices price gpt-5.4-mini --input-tokens 1000000 --deployment data-zone --region northeurope
@@ -378,6 +378,10 @@ mode and region. The usage flags cover tokens (`--input-tokens`,
 `--cached-tokens`, `--cache-write-tokens`, `--output-tokens`,
 `--image-input-tokens`, `--image-output-tokens`) and units (`--images`,
 `--megapixels`, `--input-megapixels`, `--pages`, `--search-units`).
+
+`refresh` pulls the live price list (a few minutes; Azure rate-limits the
+pull and the fetcher retries). With `--strict` it exits with status 2 when any
+meter could not be classified, which makes it usable as a scheduled check.
 
 `coverage` reports how many Azure meters parsed cleanly, how many were skipped as
 out of scope, and how many failed to parse — useful when Azure introduces a new
@@ -425,8 +429,12 @@ polling more aggressively.
 Releases publish to PyPI through GitHub Actions using Trusted Publishing, so no
 API token is stored in the repo or in CI. `.github/workflows/release.yml` runs
 the test suite, builds, and uploads — triggered by publishing a GitHub Release
-(or manually via `workflow_dispatch`). Bump `version` in `pyproject.toml` and
-add a `CHANGELOG.md` entry first.
+(or manually via `workflow_dispatch`). Bump `version` in `pyproject.toml` (the
+only place it is written) and add a `CHANGELOG.md` entry first.
+
+A scheduled workflow, `.github/workflows/price-watch.yml`, pulls the live price
+list on the second of each month and fails if Azure has introduced a meter the
+parser cannot classify.
 
 ## Contributing
 
@@ -439,9 +447,14 @@ uv run ruff format --check .
 uv run pytest -q
 ```
 
-CI runs the same commands on Python 3.11, 3.12 and 3.13. New pricing behaviour
+CI runs the same commands on Python 3.11 through 3.14. New pricing behaviour
 should come with a test, and meter-parsing changes should keep
 `azure-genai-prices coverage` at or above its current numbers.
+
+Working with an AI coding assistant? [`AGENTS.md`](AGENTS.md) has the project
+rules, and [`.agents/skills/`](.agents/README.md) the step-by-step procedures
+for the recurring tasks: supporting new Azure meter names, refreshing the
+snapshot, reviewing, committing and releasing.
 
 ## License
 

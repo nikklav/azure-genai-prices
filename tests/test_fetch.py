@@ -102,3 +102,37 @@ def test_regions_are_collected_per_price():
     client = FakeClient([FakeResponse(200, {"Items": [ROW, other]})])
     items = fetch_price_items(products=("Azure OpenAI",), client=client)
     assert items[0]["regions"] == ["swedencentral", "francecentral"]
+
+
+class TimeoutThenOk(FakeClient):
+    """Raises a transport error for the first ``failures`` calls."""
+
+    def __init__(self, failures, exc):
+        super().__init__([])
+        self.failures = failures
+        self.exc = exc
+
+    def get(self, url, params=None):
+        if self.calls < self.failures:
+            self.calls += 1
+            raise self.exc
+        return super().get(url, params)
+
+
+def test_read_timeout_is_retried():
+    """Azure answers slowly when it is busy; one slow page used to abort a
+    full pull minutes in, with a traceback."""
+    import httpx
+
+    client = TimeoutThenOk(2, httpx.ReadTimeout("slow"))
+    fetch_price_items(products=("Azure OpenAI",), client=client)
+    assert client.calls == 3
+
+
+def test_transport_errors_eventually_give_up():
+    import httpx
+
+    client = TimeoutThenOk(fetch.MAX_RETRIES + 2, httpx.ConnectError("down"))
+    with pytest.raises(RuntimeError, match="ConnectError"):
+        fetch_price_items(products=("Azure OpenAI",), client=client)
+    assert client.calls == fetch.MAX_RETRIES

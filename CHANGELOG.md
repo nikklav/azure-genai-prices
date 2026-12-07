@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `azure-genai-prices refresh --strict` exits with status 2 when a meter
+  cannot be classified, for use as a scheduled check.
+- Python 3.14 support.
+
+### Fixed
+
+- A price fetch no longer aborts on a single timed-out or dropped request:
+  transport errors are retried like rate limits, and the request timeout is
+  60 s. `refresh` reports a failed fetch as an error line instead of a
+  traceback.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

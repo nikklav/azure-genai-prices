@@ -25,7 +25,11 @@ from .types import Usage
 
 
 def _cmd_refresh(args: argparse.Namespace) -> int:
-    items = fetch_price_items()
+    try:
+        items = fetch_price_items()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     report = load_items(items, "azure retail api")
     payload = {"fetched_at": datetime.now().isoformat(), "items": items}
 
@@ -41,6 +45,8 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
         print(f"Unclassified: {len(report.failed)}", file=sys.stderr)
         for name in sorted(report.failed):
             print(f"  {name}", file=sys.stderr)
+        if args.strict:
+            return 2
     return 0
 
 
@@ -157,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_refresh = sub.add_parser("refresh", help="fetch the live Azure price list")
     p_refresh.add_argument("--output", help="write the snapshot JSON here")
+    p_refresh.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit with status 2 if any meter could not be classified",
+    )
     p_refresh.set_defaults(func=_cmd_refresh)
 
     p_price = sub.add_parser(

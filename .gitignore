@@ -17,3 +17,11 @@ build/
 
 # Coverage
 .coverage
+
+# OS
+.DS_Store
+
+# Agent tooling: only the shared settings and skill links are tracked
+.claude/*
+!.claude/settings.json
+!.claude/skills/

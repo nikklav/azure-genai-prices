@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 RETAIL_PRICES_URL = "https://prices.azure.com/api/retail/prices"
 API_VERSION = "2023-01-01-preview"
-DEFAULT_TIMEOUT = 30.0
+DEFAULT_TIMEOUT = 60.0
 
 #: Azure rejects an over-long $filter, and OR-ing every product into one query
 #: is slower than issuing one query per product, so they are fetched
@@ -27,8 +27,10 @@ _FILTER_TEMPLATE = "contains(productName, '{product}')"
 
 
 #: A full pull is a few dozen paged requests and Azure rate-limits it, so 429
-#: is an expected part of a normal fetch rather than an error. 5xx is retried
-#: on the same path; anything else is a real failure and raises immediately.
+#: is an expected part of a normal fetch rather than an error. 5xx and
+#: transport errors (a busy Azure can take longer than the timeout to answer)
+#: are retried on the same path; any other status is a real failure and
+#: raises immediately.
 RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
 MAX_RETRIES = 5
 BACKOFF_BASE_SECONDS = 2.0
@@ -46,27 +48,35 @@ def _retry_delay(response: Any, attempt: int) -> float:
 
 
 def _get_json(client: Any, url: str, params: dict | None = None) -> dict:
-    last_status = None
+    import httpx
+
+    last_error = ""
     for attempt in range(MAX_RETRIES):
-        response = client.get(url, params=params) if params else client.get(url)
-        if response.status_code == 200:
-            return response.json()
+        try:
+            response = client.get(url, params=params) if params else client.get(url)
+        except httpx.TransportError as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+            delay = min(BACKOFF_BASE_SECONDS * (2**attempt), 60.0)
+        else:
+            if response.status_code == 200:
+                return response.json()
+            last_error = str(response.status_code)
+            if response.status_code not in RETRY_STATUS:
+                break
+            delay = _retry_delay(response, attempt)
 
-        last_status = response.status_code
-        if response.status_code not in RETRY_STATUS:
+        if attempt + 1 == MAX_RETRIES:
             break
-
-        delay = _retry_delay(response, attempt)
         logger.warning(
             "azure-genai-prices: %s from the retail price API, retrying in %.1fs (attempt %d/%d)",
-            response.status_code,
+            last_error,
             delay,
             attempt + 1,
             MAX_RETRIES,
         )
         time.sleep(delay)
 
-    raise RuntimeError(f"Azure retail price API returned {last_status} for {url}")
+    raise RuntimeError(f"Azure retail price API returned {last_error} for {url}")
 
 
 def fetch_price_items(

@@ -21,7 +21,7 @@ jobs:
       # A release that fails its own test suite should never reach PyPI.
       - name: Test
         run: |
-          uv sync --all-extras
+          uv sync --locked --all-extras
           uv run ruff check .
           uv run ruff format --check .
           uv run pytest -q
