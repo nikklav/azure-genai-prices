@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Added
 
 - `azure-genai-prices refresh --strict` exits with status 2 when a meter
@@ -159,7 +161,8 @@ Initial release.
   snapshot parses 1024 meters with zero failures, asserted by the test suite so
   that a new Azure naming style fails the build instead of going quiet.
 
-[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/nikklavzar/azure-genai-prices/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.4.0
 [0.3.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.3.0
 [0.2.0]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.2.0
 [0.1.1]: https://github.com/nikklavzar/azure-genai-prices/releases/tag/v0.1.1
